@@ -57,6 +57,7 @@ const height = 106
 var endMinute = 18 * 60
 var fontNormal, fontBold, fontBubble uintptr
 var lastMinutes = -2
+var lastFrame characterFrame
 var demoEnd time.Time
 
 func configPath(name string) string {
@@ -157,7 +158,6 @@ func remaining(now time.Time) int {
 var ink = rgb(59, 39, 57)
 var plum = rgb(102, 63, 95)
 var cream = rgb(255, 246, 232)
-var pink = rgb(248, 153, 170)
 var rose = rgb(249, 201, 204)
 var lavender = rgb(236, 217, 241)
 
@@ -179,52 +179,86 @@ func font(size, weight int) uintptr {
 	return call(gdi, "CreateFontW", uintptr(-size), 0, 0, 0, uintptr(weight), 0, 0, 0, 1, 0, 0, 5, 0, ptr(p))
 }
 
-// Each letter is one pixel in the original bunny sprite.
-var bunny = []string{
-	"....oo......oo....",
-	"...ocoo....ooco...",
-	"...ocpo....opco...",
-	"...ocpo....opco...",
-	"...ocpo....opco...",
-	"...occo....occo...",
-	"...occcooooocco...",
-	"..occcccccccccco..",
-	".occcccccccccccco.",
-	".occcccccccccccco.",
-	".occocccccccocco.",
-	".occocccccccocco.",
-	".opcccccccccccpo.",
-	".oppccccoccccppo.",
-	"..occccccccccco..",
-	"...oocccccccoo...",
-	".....ollllooo....",
-	"....oclllllco....",
-	"....occlllcco....",
-	".....oooooooo....",
+// Each letter is one pixel in the hand-drawn character.
+var shinChan = [...]string{
+	"....oooooooooo.....",
+	"...oooooooooooo....",
+	"..oooosssssooooo...",
+	"..oossssssssssso...",
+	".oosooosssooooso...",
+	".osooosssssoooso...",
+	".ossssssssssssso...",
+	".osseeessseeesso...",
+	"oosseosssoeossooo.",
+	"ossssesssseosssso.",
+	"osppssssssssppsoo.",
+	".ossssssosssoooo..",
+	"..oossssssooo.....",
+	"....oooooo........",
+	"....orrrrroo......",
+	"...orrrrrrrro.....",
+	"...sorrrrrros.....",
+	"....oyyyyyyo......",
+	"....oyyyyyyo......",
+	".....osooso.......",
 }
 
-func drawBunny(dc uintptr, x, y int32, done bool) {
-	palette := map[byte]uintptr{'o': ink, 'c': rgb(255, 254, 245), 'p': pink, 'l': rgb(175, 139, 206)}
-	box(dc, x+7, y+61, 42, 3, rose)
-	for row, line := range bunny {
-		for col, pixel := range []byte(line) {
-			if color, ok := palette[pixel]; ok {
+type characterFrame struct {
+	lift, step int32
+	blink, bag bool
+}
+
+func frameAt(n int, now time.Time) characterFrame {
+	ms := now.UnixMilli()
+	switch {
+	case n == 0:
+		return characterFrame{step: int32(ms/240%2)*2 - 1, bag: true}
+	case n <= 10:
+		heights := [...]int32{0, 3, 6, 7, 6, 3, 0, 0, 0, 0, 0, 0}
+		return characterFrame{lift: heights[(ms/95)%int64(len(heights))]}
+	default:
+		return characterFrame{blink: ms%4200 >= 3980}
+	}
+}
+
+var characterColors = map[byte]uintptr{
+	'o': rgb(43, 30, 39), 's': rgb(255, 201, 157), 'e': rgb(255, 250, 235),
+	'p': rgb(241, 146, 135), 'r': rgb(226, 58, 67), 'y': rgb(255, 216, 83),
+}
+
+func drawCharacter(dc uintptr, x, y int32, frame characterFrame) {
+	box(dc, x+10, y+65, 42, 3, rose)
+	y -= frame.lift
+	for row, line := range shinChan {
+		for col := 0; col < len(line); col++ {
+			pixel := line[col]
+			if frame.blink && row >= 7 && row <= 9 && (col >= 4 && col <= 6 || col >= 10 && col <= 12) {
+				pixel = 's'
+				if row == 9 {
+					pixel = 'o'
+				}
+			}
+			if color, ok := characterColors[pixel]; ok {
 				box(dc, x+int32(col)*3, y+int32(row)*3, 3, 3, color)
 			}
 		}
 	}
-	if done {
-		box(dc, x+43, y+43, 9, 7, ink)
-		box(dc, x+46, y+46, 3, 3, cream)
-		box(dc, x+39, y+49, 17, 13, ink)
-		box(dc, x+42, y+52, 11, 7, rgb(213, 161, 112))
+	box(dc, x+14+frame.step, y+60, 10, 4, ink)
+	box(dc, x+27-frame.step, y+60, 10, 4, ink)
+	if frame.bag {
+		box(dc, x+47, y+43, 9, 8, ink)
+		box(dc, x+50, y+46, 3, 3, lavender)
+		box(dc, x+43, y+49, 17, 13, ink)
+		box(dc, x+45, y+51, 13, 9, rgb(156, 107, 78))
+		box(dc, x+50, y+54, 4, 2, rgb(255, 216, 83))
 	}
 }
+
 func sparkle(dc uintptr, x, y int32, color uintptr) {
 	box(dc, x+3, y, 3, 9, color)
 	box(dc, x, y+3, 9, 3, color)
 }
-func render(dc uintptr, n int) {
+func render(dc uintptr, n int, frame characterFrame) {
 	box(dc, 0, 0, width, height, ink)
 	box(dc, 2, 2, width-4, height-4, cream)
 	box(dc, 2, height-5, width-4, 3, rose)
@@ -232,11 +266,7 @@ func render(dc uintptr, n int) {
 	box(dc, 13, 9, 71, 65, lavender)
 	sparkle(dc, 14, 17, rose)
 	sparkle(dc, 74, 53, rgb(255, 255, 255))
-	bunnyY := int32(11)
-	if n > 0 && n <= 10 && time.Now().Second()%2 == 0 {
-		bunnyY -= 3
-	}
-	drawBunny(dc, 22, bunnyY, n == 0)
+	drawCharacter(dc, 21, 10, frame)
 	title := fmt.Sprintf("퇴근까지  ·  %02d:%02d", endMinute/60, endMinute%60)
 	if !demoEnd.IsZero() {
 		title = "퇴근 알림 미리보기"
@@ -340,25 +370,28 @@ func wndProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 		menu(hwnd)
 		return 0
 	case 0x0113, 0x001E:
-		if n := remaining(time.Now()); n != lastMinutes || (n > 0 && n <= 10) {
+		now := time.Now()
+		if n := remaining(now); n != lastMinutes || frameAt(n, now) != lastFrame {
 			call(user, "InvalidateRect", hwnd, 0, 0)
 		}
 		return 0
 	case 0x000F:
 		var p paint
 		dc := call(user, "BeginPaint", hwnd, ptr(&p))
-		lastMinutes = remaining(time.Now())
+		now := time.Now()
+		lastMinutes = remaining(now)
+		lastFrame = frameAt(lastMinutes, now)
 		canvas := call(gdi, "CreateCompatibleDC", dc)
 		bitmap := call(gdi, "CreateCompatibleBitmap", dc, width, height)
 		if canvas != 0 && bitmap != 0 {
 			old := call(gdi, "SelectObject", canvas, bitmap)
 			call(gdi, "SetBkMode", canvas, 1)
-			render(canvas, lastMinutes)
+			render(canvas, lastMinutes, lastFrame)
 			call(gdi, "BitBlt", dc, 0, 0, width, height, canvas, 0, 0, 0x00cc0020)
 			call(gdi, "SelectObject", canvas, old)
 		} else {
 			call(gdi, "SetBkMode", dc, 1)
-			render(dc, lastMinutes)
+			render(dc, lastMinutes, lastFrame)
 		}
 		if bitmap != 0 {
 			call(gdi, "DeleteObject", bitmap)
@@ -392,7 +425,7 @@ func main() {
 		return
 	}
 	call(user, "ShowWindow", hwnd, 4)
-	call(user, "SetTimer", hwnd, 1, 1000, 0)
+	call(user, "SetTimer", hwnd, 1, 75, 0)
 	var msg message
 	for int32(call(user, "GetMessageW", ptr(&msg), 0, 0, 0)) > 0 {
 		call(user, "TranslateMessage", ptr(&msg))
