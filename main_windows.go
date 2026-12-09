@@ -1,7 +1,11 @@
 package main
 
 import (
+	"bytes"
+	_ "embed"
+	"encoding/binary"
 	"fmt"
+	"image/png"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -52,7 +56,7 @@ type windowClass struct {
 }
 
 const width = 252
-const height = 143
+const height = 239
 
 var endMinute = 18 * 60
 var fontBold, fontBubble uintptr
@@ -179,117 +183,60 @@ func font(size, weight int) uintptr {
 	return call(gdi, "CreateFontW", uintptr(-size), 0, 0, 0, uintptr(weight), 0, 0, 0, 1, 0, 0, 5, 0, ptr(p))
 }
 
-// The protruding cheek and closer eyebrow make the three-quarter pose asymmetric.
-var shinChan = [...]string{
-	".......oooooooooooo...........",
-	".....oooooooooooooooooo.......",
-	"...ooooooooooooooooooooo......",
-	"..ooooooooooooosssssssoooo....",
-	"..ooooooossssssssssssossso....",
-	".ooooosssssoooossssoooooooo...",
-	".ooooosssoooooooossoseesoso...",
-	".ooooosssosseeesossseeoesso...",
-	".ooossssssseeeoesssseeoesso...",
-	".oosspssssseeeoessssseesssso..",
-	"..oosspssssseeessssssssssssso.",
-	"..oossssspppsssssssssosspppsso",
-	"...ooossssssssssssooosssssssso",
-	".....oossssssssssssssssssssoo.",
-	"......oooossssssssssssssoooo..",
-	".........oooooooooooooooo.....",
-	"........oorrrrrrrrro..........",
-	"........ossrrrrrrrss..........",
-	"........oorrrrrrrrooo.........",
-	"..........oyyyyyyyo...........",
-	"..........oyyyyyyyo...........",
+//go:embed assets/standing.png
+var standingPNG []byte
+
+type spriteBitmap struct {
+	header        [40]byte // BITMAPINFOHEADER
+	pixels        []byte   // top-down 32-bit BGRX
+	width, height int
 }
 
-type characterFrame struct {
-	x, lift, step         int32
-	blink, bag, sit, left bool
+var standing = loadSprite()
+
+func loadSprite() spriteBitmap {
+	img, err := png.Decode(bytes.NewReader(standingPNG))
+	if err != nil {
+		panic(err)
+	}
+	bounds := img.Bounds()
+	w, h := bounds.Dx(), bounds.Dy()
+	sprite := spriteBitmap{width: w, height: h, pixels: make([]byte, w*h*4)}
+	binary.LittleEndian.PutUint32(sprite.header[0:], 40)
+	binary.LittleEndian.PutUint32(sprite.header[4:], uint32(w))
+	binary.LittleEndian.PutUint32(sprite.header[8:], uint32(-int32(h)))
+	binary.LittleEndian.PutUint16(sprite.header[12:], 1)
+	binary.LittleEndian.PutUint16(sprite.header[14:], 32)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			r, g, b, a := img.At(bounds.Min.X+x, bounds.Min.Y+y).RGBA()
+			pixel := sprite.pixels[(y*w+x)*4:]
+			if a < 0x8000 {
+				pixel[0], pixel[1], pixel[2] = 255, 0, 255 // window transparency key
+			} else {
+				pixel[0], pixel[1], pixel[2] = byte(b*255/a), byte(g*255/a), byte(r*255/a)
+			}
+		}
+	}
+	return sprite
 }
+
+type characterFrame struct{ lift int32 }
 
 func frameAt(n int, now time.Time) characterFrame {
-	ms := now.UnixMilli()
-	switch {
-	case n == 0:
-		step := int32(ms / 140 % 40)
-		return characterFrame{x: 100 + min(step, 40-step)*2, step: int32(ms/220%2)*2 - 1, bag: true, left: step >= 20}
-	case n <= 10:
-		heights := [...]int32{0, 3, 6, 9, 6, 3, 0, 0, 0, 0, 0, 0}
-		return characterFrame{x: 109, lift: heights[(ms/95)%int64(len(heights))]}
-	default:
-		cycle := ms % 14000
-		switch {
-		case cycle < 2000:
-			return characterFrame{x: 94 + int32(cycle/80)*2, step: int32(ms/220%2)*2 - 1}
-		case cycle < 7000:
-			return characterFrame{x: 142, sit: true, blink: ms%4200 >= 3980}
-		case cycle < 9000:
-			return characterFrame{x: 142 - int32((cycle-7000)/80)*2, step: int32(ms/220%2)*2 - 1, left: true}
-		default:
-			return characterFrame{x: 94, sit: true, left: true, blink: ms%4200 >= 3980}
+	if n > 0 && n <= 10 {
+		heights := [...]int32{0, 4, 8, 12, 8, 4}
+		index := int(now.UnixMilli() % 9000 / 95)
+		if index < len(heights) {
+			return characterFrame{lift: heights[index]}
 		}
 	}
+	return characterFrame{}
 }
 
-var characterColors = map[byte]uintptr{
-	'o': rgb(43, 30, 39), 's': rgb(255, 201, 157), 'e': rgb(255, 250, 235),
-	'p': rgb(241, 146, 135), 'r': rgb(226, 58, 67), 'y': rgb(255, 216, 83),
-}
-
-func drawCharacter(dc uintptr, y int32, frame characterFrame) {
-	x := frame.x
-	y -= frame.lift
-	if frame.sit {
-		y += 3
-	}
-	for row, line := range shinChan {
-		for col := 0; col < len(line); col++ {
-			pixel := line[col]
-			if frame.blink {
-				switch {
-				case row >= 7 && row <= 10 && col >= 11 && col <= 15:
-					pixel = 's'
-					if row == 9 && col >= 12 && col <= 14 {
-						pixel = 'o'
-					}
-				case row >= 6 && row <= 9 && col >= 20 && col <= 23:
-					pixel = 's'
-					if row == 8 && col <= 22 {
-						pixel = 'o'
-					}
-				}
-			}
-			if color, ok := characterColors[pixel]; ok {
-				pixelX := int32(col)
-				if frame.left {
-					pixelX = int32(len(line)-1) - pixelX
-				}
-				box(dc, x+pixelX*3, y+int32(row)*3, 3, 3, color)
-			}
-		}
-	}
-	shoeX := x + 31
-	if frame.left {
-		shoeX = x + 37
-	}
-	if frame.sit {
-		box(dc, shoeX, y+60, 21, 5, ink)
-	} else {
-		box(dc, shoeX-1+frame.step, y+61, 10, 5, ink)
-		box(dc, shoeX+12-frame.step, y+61, 10, 5, ink)
-	}
-	if frame.bag {
-		if frame.left {
-			x += 49
-		}
-		box(dc, x+11, y+47, 9, 7, ink)
-		box(dc, x+14, y+50, 3, 2, cream)
-		box(dc, x+8, y+53, 16, 12, ink)
-		box(dc, x+10, y+55, 12, 8, rgb(156, 107, 78))
-		box(dc, x+14, y+57, 4, 2, rgb(255, 216, 83))
-	}
+func (sprite *spriteBitmap) draw(dc uintptr, x, y int32) {
+	call(gdi, "SetDIBitsToDevice", dc, uintptr(x), uintptr(y), uintptr(sprite.width), uintptr(sprite.height),
+		0, 0, 0, uintptr(sprite.height), ptr(&sprite.pixels[0]), ptr(&sprite.header), 0)
 }
 
 func shape(dc uintptr, x, y, w, h, radius int32, color uintptr) {
@@ -310,7 +257,8 @@ func render(dc uintptr, n int, frame characterFrame) {
 		fill = rose
 	}
 	shape(dc, 8, 6, 236, 45, 29, fill)
-	dotX := frame.x + 42
+	standing.draw(dc, int32((width-standing.width)/2), 75-frame.lift)
+	const dotX = 120
 	shape(dc, dotX, 55, 11, 9, 9, ink)
 	shape(dc, dotX+1, 56, 9, 7, 7, fill)
 	if frame.lift < 5 {
@@ -331,7 +279,6 @@ func render(dc uintptr, n int, frame characterFrame) {
 
 	label(dc, headline, 22, 8, fontBold, ink)
 	label(dc, line, 23, 32, fontBubble, plum)
-	drawCharacter(dc, 68, frame)
 }
 func menu(hwnd uintptr) {
 	root := call(user, "CreatePopupMenu")
