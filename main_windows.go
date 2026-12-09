@@ -51,11 +51,11 @@ type windowClass struct {
 	smallIcon                          uintptr
 }
 
-const width = 286
-const height = 106
+const width = 252
+const height = 143
 
 var endMinute = 18 * 60
-var fontNormal, fontBold, fontBubble uintptr
+var fontBold, fontBubble uintptr
 var lastMinutes = -2
 var lastFrame characterFrame
 var demoEnd time.Time
@@ -159,7 +159,7 @@ var ink = rgb(59, 39, 57)
 var plum = rgb(102, 63, 95)
 var cream = rgb(255, 246, 232)
 var rose = rgb(249, 201, 204)
-var lavender = rgb(236, 217, 241)
+var transparentKey = rgb(255, 0, 255)
 
 func box(dc uintptr, x, y, w, h int32, color uintptr) {
 	r := rect{x, y, x + w, y + h}
@@ -179,45 +179,57 @@ func font(size, weight int) uintptr {
 	return call(gdi, "CreateFontW", uintptr(-size), 0, 0, 0, uintptr(weight), 0, 0, 0, 1, 0, 0, 5, 0, ptr(p))
 }
 
-// Each letter is one pixel in the hand-drawn character.
+// The protruding cheek and closer eyebrow make the three-quarter pose asymmetric.
 var shinChan = [...]string{
-	"....oooooooooo.....",
-	"...oooooooooooo....",
-	"..oooosssssooooo...",
-	"..oossssssssssso...",
-	".oosooosssooooso...",
-	".osooosssssoooso...",
-	".ossssssssssssso...",
-	".osseeessseeesso...",
-	"oosseosssoeossooo.",
-	"ossssesssseosssso.",
-	"osppssssssssppsoo.",
-	".ossssssosssoooo..",
-	"..oossssssooo.....",
-	"....oooooo........",
-	"....orrrrroo......",
-	"...orrrrrrrro.....",
-	"...sorrrrrros.....",
-	"....oyyyyyyo......",
-	"....oyyyyyyo......",
-	".....osooso.......",
+	".....ooooooooo.......",
+	"...ooooooooooooo.....",
+	"..ooooooooooooooo....",
+	".oooooossssssooooo...",
+	".oooossssssssssooo...",
+	".oossssssssooossoo...",
+	".oossssssssoooosso...",
+	".oossssssseesssoso...",
+	".oossssssseosssoso...",
+	".osssssssseossssoo...",
+	"oosspsssssssssssso...",
+	"oossppsssssssssssso..",
+	".ossssssssssssssssso.",
+	"..ossssssssssooossso.",
+	"...oossssssssssssso..",
+	".....oooooooooooo....",
+	"......orrrro.........",
+	".....orrrrrro........",
+	".....osrrrrso........",
+	"......oyyyyo.........",
+	"......oooooo.........",
 }
 
 type characterFrame struct {
-	lift, step int32
-	blink, bag bool
+	x, lift, step         int32
+	blink, bag, sit, left bool
 }
 
 func frameAt(n int, now time.Time) characterFrame {
 	ms := now.UnixMilli()
 	switch {
 	case n == 0:
-		return characterFrame{step: int32(ms/240%2)*2 - 1, bag: true}
+		step := int32(ms / 140 % 40)
+		return characterFrame{x: 100 + min(step, 40-step)*2, step: int32(ms/220%2)*2 - 1, bag: true, left: step >= 20}
 	case n <= 10:
-		heights := [...]int32{0, 3, 6, 7, 6, 3, 0, 0, 0, 0, 0, 0}
-		return characterFrame{lift: heights[(ms/95)%int64(len(heights))]}
+		heights := [...]int32{0, 3, 6, 9, 6, 3, 0, 0, 0, 0, 0, 0}
+		return characterFrame{x: 109, lift: heights[(ms/95)%int64(len(heights))]}
 	default:
-		return characterFrame{blink: ms%4200 >= 3980}
+		cycle := ms % 14000
+		switch {
+		case cycle < 2000:
+			return characterFrame{x: 94 + int32(cycle/80)*2, step: int32(ms/220%2)*2 - 1}
+		case cycle < 7000:
+			return characterFrame{x: 142, sit: true, blink: ms%4200 >= 3980}
+		case cycle < 9000:
+			return characterFrame{x: 142 - int32((cycle-7000)/80)*2, step: int32(ms/220%2)*2 - 1, left: true}
+		default:
+			return characterFrame{x: 94, sit: true, left: true, blink: ms%4200 >= 3980}
+		}
 	}
 }
 
@@ -226,69 +238,92 @@ var characterColors = map[byte]uintptr{
 	'p': rgb(241, 146, 135), 'r': rgb(226, 58, 67), 'y': rgb(255, 216, 83),
 }
 
-func drawCharacter(dc uintptr, x, y int32, frame characterFrame) {
-	box(dc, x+10, y+65, 42, 3, rose)
+func drawCharacter(dc uintptr, y int32, frame characterFrame) {
+	x := frame.x
 	y -= frame.lift
+	if frame.sit {
+		y += 3
+	}
 	for row, line := range shinChan {
 		for col := 0; col < len(line); col++ {
 			pixel := line[col]
-			if frame.blink && row >= 7 && row <= 9 && (col >= 4 && col <= 6 || col >= 10 && col <= 12) {
+			if frame.blink && row >= 7 && row <= 9 && col >= 10 && col <= 11 {
 				pixel = 's'
 				if row == 9 {
 					pixel = 'o'
 				}
 			}
 			if color, ok := characterColors[pixel]; ok {
-				box(dc, x+int32(col)*3, y+int32(row)*3, 3, 3, color)
+				pixelX := int32(col)
+				if frame.left {
+					pixelX = 20 - pixelX
+				}
+				box(dc, x+pixelX*3, y+int32(row)*3, 3, 3, color)
 			}
 		}
 	}
-	box(dc, x+14+frame.step, y+60, 10, 4, ink)
-	box(dc, x+27-frame.step, y+60, 10, 4, ink)
+	shoeX := x + 17
+	if frame.left {
+		shoeX = x + 27
+	}
+	if frame.sit {
+		box(dc, shoeX, y+60, 21, 5, ink)
+	} else {
+		box(dc, shoeX-1+frame.step, y+61, 10, 5, ink)
+		box(dc, shoeX+12-frame.step, y+61, 10, 5, ink)
+	}
 	if frame.bag {
-		box(dc, x+47, y+43, 9, 8, ink)
-		box(dc, x+50, y+46, 3, 3, lavender)
-		box(dc, x+43, y+49, 17, 13, ink)
-		box(dc, x+45, y+51, 13, 9, rgb(156, 107, 78))
-		box(dc, x+50, y+54, 4, 2, rgb(255, 216, 83))
+		if frame.left {
+			x += 28
+		}
+		box(dc, x+11, y+47, 9, 7, ink)
+		box(dc, x+14, y+50, 3, 2, cream)
+		box(dc, x+8, y+53, 16, 12, ink)
+		box(dc, x+10, y+55, 12, 8, rgb(156, 107, 78))
+		box(dc, x+14, y+57, 4, 2, rgb(255, 216, 83))
 	}
 }
 
-func sparkle(dc uintptr, x, y int32, color uintptr) {
-	box(dc, x+3, y, 3, 9, color)
-	box(dc, x, y+3, 9, 3, color)
+func shape(dc uintptr, x, y, w, h, radius int32, color uintptr) {
+	brush := call(gdi, "CreateSolidBrush", color)
+	oldBrush := call(gdi, "SelectObject", dc, brush)
+	oldPen := call(gdi, "SelectObject", dc, call(gdi, "GetStockObject", 8)) // NULL_PEN
+	call(gdi, "RoundRect", dc, uintptr(x), uintptr(y), uintptr(x+w), uintptr(y+h), uintptr(radius), uintptr(radius))
+	call(gdi, "SelectObject", dc, oldPen)
+	call(gdi, "SelectObject", dc, oldBrush)
+	call(gdi, "DeleteObject", brush)
 }
+
 func render(dc uintptr, n int, frame characterFrame) {
-	box(dc, 0, 0, width, height, ink)
-	box(dc, 2, 2, width-4, height-4, cream)
-	box(dc, 2, height-5, width-4, 3, rose)
-	box(dc, 10, 12, 77, 59, lavender)
-	box(dc, 13, 9, 71, 65, lavender)
-	sparkle(dc, 14, 17, rose)
-	sparkle(dc, 74, 53, rgb(255, 255, 255))
-	drawCharacter(dc, 21, 10, frame)
-	title := fmt.Sprintf("퇴근까지  ·  %02d:%02d", endMinute/60, endMinute%60)
-	if !demoEnd.IsZero() {
-		title = "퇴근 알림 미리보기"
-	}
-	label(dc, title, 101, 13, fontNormal, plum)
-	count := fmt.Sprintf("%d분", n)
-	if n == 0 {
-		count = "퇴근 완료!"
-	}
-	label(dc, count, 99, 30, fontBold, ink)
-	line := "드래그로 이동  ·  우클릭 설정"
-	if n == 1 {
-		line = "1분 남았어요! 가방 챙길 시간!"
-	} else if n > 0 && n <= 10 {
-		line = fmt.Sprintf("%d분 남았어요! 조금만 더!", n)
-	} else if n == 0 {
-		line = "오늘도 수고했어요! 같이 퇴근해요."
-	}
+	box(dc, 0, 0, width, height, transparentKey)
+	shape(dc, 6, 4, 240, 49, 32, ink)
+	fill := cream
 	if n <= 10 {
-		box(dc, 10, 78, width-20, 20, rose)
+		fill = rose
 	}
-	label(dc, line, 15, 79, fontBubble, ink)
+	shape(dc, 8, 6, 236, 45, 29, fill)
+	dotX := frame.x + 32
+	shape(dc, dotX, 55, 11, 9, 9, ink)
+	shape(dc, dotX+1, 56, 9, 7, 7, fill)
+	if frame.lift < 5 {
+		shape(dc, dotX+6, 65, 6, 6, 6, ink)
+		shape(dc, dotX+7, 66, 4, 4, 4, fill)
+	}
+
+	headline := fmt.Sprintf("퇴근까지 %d분", n)
+	line := fmt.Sprintf("%02d:%02d 퇴근", endMinute/60, endMinute%60)
+	switch {
+	case n == 0:
+		headline, line = "퇴근 완료!", "오늘도 수고했어요!"
+	case n == 1:
+		line = "가방 챙길 시간!"
+	case n <= 10:
+		line = "조금만 더!"
+	}
+
+	label(dc, headline, 22, 8, fontBold, ink)
+	label(dc, line, 23, 32, fontBubble, plum)
+	drawCharacter(dc, 68, frame)
 }
 func menu(hwnd uintptr) {
 	root := call(user, "CreatePopupMenu")
@@ -408,8 +443,7 @@ func main() {
 	runtime.LockOSThread()
 	call(user, "SetProcessDPIAware")
 	load()
-	fontNormal = font(14, 600)
-	fontBold = font(32, 800)
+	fontBold = font(21, 800)
 	fontBubble = font(13, 600)
 	name, title := wide("AfterWorkBunnyWidget"), wide("퇴근 토끼")
 	instance := call(kernel, "GetModuleHandleW", 0)
@@ -419,11 +453,12 @@ func main() {
 		return
 	}
 	pos := startPosition()
-	hwnd := call(user, "CreateWindowExW", 0x08000088, ptr(name), ptr(title), 0x80000000,
+	hwnd := call(user, "CreateWindowExW", 0x08080088, ptr(name), ptr(title), 0x80000000,
 		uintptr(pos.x), uintptr(pos.y), width, height, 0, 0, instance, 0)
 	if hwnd == 0 {
 		return
 	}
+	call(user, "SetLayeredWindowAttributes", hwnd, transparentKey, 0, 1) // LWA_COLORKEY
 	call(user, "ShowWindow", hwnd, 4)
 	call(user, "SetTimer", hwnd, 1, 75, 0)
 	var msg message
@@ -431,7 +466,7 @@ func main() {
 		call(user, "TranslateMessage", ptr(&msg))
 		call(user, "DispatchMessageW", ptr(&msg))
 	}
-	for _, f := range []uintptr{fontNormal, fontBold, fontBubble} {
+	for _, f := range []uintptr{fontBold, fontBubble} {
 		call(gdi, "DeleteObject", f)
 	}
 }
