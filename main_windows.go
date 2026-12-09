@@ -181,27 +181,27 @@ func font(size, weight int) uintptr {
 
 // The protruding cheek and closer eyebrow make the three-quarter pose asymmetric.
 var shinChan = [...]string{
-	".....ooooooooo.......",
-	"...ooooooooooooo.....",
-	"..ooooooooooooooo....",
-	".oooooossssssooooo...",
-	".oooossssssssssooo...",
-	".oossssssssooossoo...",
-	".oossssssssoooosso...",
-	".oossssssseesssoso...",
-	".oossssssseosssoso...",
-	".osssssssseossssoo...",
-	"oosspsssssssssssso...",
-	"oossppsssssssssssso..",
-	".ossssssssssssssssso.",
-	"..ossssssssssooossso.",
-	"...oossssssssssssso..",
-	".....oooooooooooo....",
-	"......orrrro.........",
-	".....orrrrrro........",
-	".....osrrrrso........",
-	"......oyyyyo.........",
-	"......oooooo.........",
+	".......oooooooooooo...........",
+	".....oooooooooooooooooo.......",
+	"...ooooooooooooooooooooo......",
+	"..ooooooooooooosssssssoooo....",
+	"..ooooooossssssssssssossso....",
+	".ooooosssssoooossssoooooooo...",
+	".ooooosssoooooooossoseesoso...",
+	".ooooosssosseeesossseeoesso...",
+	".ooossssssseeeoesssseeoesso...",
+	".oosspssssseeeoessssseesssso..",
+	"..oosspssssseeessssssssssssso.",
+	"..oossssspppsssssssssosspppsso",
+	"...ooossssssssssssooosssssssso",
+	".....oossssssssssssssssssssoo.",
+	"......oooossssssssssssssoooo..",
+	".........oooooooooooooooo.....",
+	"........oorrrrrrrrro..........",
+	"........ossrrrrrrrss..........",
+	"........oorrrrrrrrooo.........",
+	"..........oyyyyyyyo...........",
+	"..........oyyyyyyyo...........",
 }
 
 type characterFrame struct {
@@ -247,24 +247,32 @@ func drawCharacter(dc uintptr, y int32, frame characterFrame) {
 	for row, line := range shinChan {
 		for col := 0; col < len(line); col++ {
 			pixel := line[col]
-			if frame.blink && row >= 7 && row <= 9 && col >= 10 && col <= 11 {
-				pixel = 's'
-				if row == 9 {
-					pixel = 'o'
+			if frame.blink {
+				switch {
+				case row >= 7 && row <= 10 && col >= 11 && col <= 15:
+					pixel = 's'
+					if row == 9 && col >= 12 && col <= 14 {
+						pixel = 'o'
+					}
+				case row >= 6 && row <= 9 && col >= 20 && col <= 23:
+					pixel = 's'
+					if row == 8 && col <= 22 {
+						pixel = 'o'
+					}
 				}
 			}
 			if color, ok := characterColors[pixel]; ok {
 				pixelX := int32(col)
 				if frame.left {
-					pixelX = 20 - pixelX
+					pixelX = int32(len(line)-1) - pixelX
 				}
 				box(dc, x+pixelX*3, y+int32(row)*3, 3, 3, color)
 			}
 		}
 	}
-	shoeX := x + 17
+	shoeX := x + 31
 	if frame.left {
-		shoeX = x + 27
+		shoeX = x + 37
 	}
 	if frame.sit {
 		box(dc, shoeX, y+60, 21, 5, ink)
@@ -274,7 +282,7 @@ func drawCharacter(dc uintptr, y int32, frame characterFrame) {
 	}
 	if frame.bag {
 		if frame.left {
-			x += 28
+			x += 49
 		}
 		box(dc, x+11, y+47, 9, 7, ink)
 		box(dc, x+14, y+50, 3, 2, cream)
@@ -302,7 +310,7 @@ func render(dc uintptr, n int, frame characterFrame) {
 		fill = rose
 	}
 	shape(dc, 8, 6, 236, 45, 29, fill)
-	dotX := frame.x + 32
+	dotX := frame.x + 42
 	shape(dc, dotX, 55, 11, 9, 9, ink)
 	shape(dc, dotX+1, 56, 9, 7, 7, fill)
 	if frame.lift < 5 {
