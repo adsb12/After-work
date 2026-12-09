@@ -59,15 +59,15 @@ var fontNormal, fontBold, fontBubble uintptr
 var lastMinutes = -2
 var demoEnd time.Time
 
-func configPath() string {
+func configPath(name string) string {
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(dir, "AfterWorkBunny", "time.txt")
+	return filepath.Join(dir, "AfterWorkBunny", name)
 }
 func load() {
-	data, err := os.ReadFile(configPath())
+	data, err := os.ReadFile(configPath("time.txt"))
 	if err != nil {
 		return
 	}
@@ -76,16 +76,72 @@ func load() {
 		endMinute = n
 	}
 }
-func save(n int) error {
-	path := configPath()
+func saveConfig(name, value string) error {
+	path := configPath(name)
 	if path == "" {
 		return fmt.Errorf("설정 폴더를 찾을 수 없어요")
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(strconv.Itoa(n)), 0600)
+	return os.WriteFile(path, []byte(value), 0600)
 }
+
+type monitorInfo struct {
+	size         uint32
+	bounds, work rect
+	flags        uint32
+}
+
+func primaryPosition() point {
+	var work rect
+	if call(user, "SystemParametersInfoW", 0x30, 0, ptr(&work), 0) == 0 {
+		work.right = int32(call(user, "GetSystemMetrics", 0))
+		work.bottom = int32(call(user, "GetSystemMetrics", 1))
+	}
+	return point{work.right - width - 18, work.bottom - height - 18}
+}
+
+func visiblePosition(pos point, monitor uintptr) point {
+	info := monitorInfo{size: uint32(unsafe.Sizeof(monitorInfo{}))}
+	if monitor == 0 || call(user, "GetMonitorInfoW", monitor, ptr(&info)) == 0 {
+		return primaryPosition()
+	}
+	return point{
+		max(info.work.left, min(pos.x, info.work.right-width)),
+		max(info.work.top, min(pos.y, info.work.bottom-height)),
+	}
+}
+
+func startPosition() point {
+	data, err := os.ReadFile(configPath("position.txt"))
+	if err == nil {
+		var pos point
+		if n, err := fmt.Sscan(string(data), &pos.x, &pos.y); n == 2 && err == nil {
+			area := rect{pos.x, pos.y, pos.x + width, pos.y + height}
+			monitor := call(user, "MonitorFromRect", ptr(&area), 0) // MONITOR_DEFAULTTONULL
+			return visiblePosition(pos, monitor)
+		}
+	}
+	return primaryPosition()
+}
+
+func fitWindow(hwnd uintptr, save bool) {
+	var area rect
+	if call(user, "GetWindowRect", hwnd, ptr(&area)) == 0 {
+		return
+	}
+	monitor := call(user, "MonitorFromWindow", hwnd, 2) // MONITOR_DEFAULTTONEAREST
+	pos := visiblePosition(point{area.left, area.top}, monitor)
+	if pos.x != area.left || pos.y != area.top {
+		const noResizeOrActivation = 0x0001 | 0x0004 | 0x0010
+		call(user, "SetWindowPos", hwnd, 0, uintptr(pos.x), uintptr(pos.y), 0, 0, noResizeOrActivation)
+	}
+	if save {
+		_ = saveConfig("position.txt", fmt.Sprintf("%d %d", pos.x, pos.y))
+	}
+}
+
 func remaining(now time.Time) int {
 	end := demoEnd
 	if end.IsZero() {
@@ -191,7 +247,7 @@ func render(dc uintptr, n int) {
 		count = "퇴근 완료!"
 	}
 	label(dc, count, 99, 30, fontBold, ink)
-	line := "우클릭  ·  시간 설정 / 종료"
+	line := "드래그로 이동  ·  우클릭 설정"
 	if n == 1 {
 		line = "1분 남았어요! 가방 챙길 시간!"
 	} else if n > 0 && n <= 10 {
@@ -248,7 +304,7 @@ func menu(hwnd uintptr) {
 		demoEnd = time.Time{}
 	case id >= 100 && id < 1540:
 		n := int(id) - 100
-		if err := save(n); err != nil {
+		if err := saveConfig("time.txt", strconv.Itoa(n)); err != nil {
 			caption, body := wide("퇴근 토끼"), wide("퇴근 시간을 저장할 수 없어요.")
 			call(user, "MessageBoxW", hwnd, ptr(body), ptr(caption), 0x30)
 		}
@@ -266,6 +322,20 @@ func wndProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 		return 1
 	case 0x0021:
 		return 3 // MA_NOACTIVATE
+	case 0x0201: // WM_LBUTTONDOWN
+		// Let Windows run its native window move loop across the virtual desktop.
+		var cursor point
+		if call(user, "GetCursorPos", ptr(&cursor)) != 0 {
+			packed := uint32(uint16(cursor.x)) | uint32(uint16(cursor.y))<<16
+			call(user, "SendMessageW", hwnd, 0x00A1, 2, uintptr(packed)) // WM_NCLBUTTONDOWN, HTCAPTION
+		}
+		return 0
+	case 0x0232: // WM_EXITSIZEMOVE
+		fitWindow(hwnd, true)
+		return 0
+	case 0x007E: // WM_DISPLAYCHANGE
+		fitWindow(hwnd, false)
+		return 0
 	case 0x007B:
 		menu(hwnd)
 		return 0
@@ -303,6 +373,7 @@ func wndProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 }
 func main() {
 	runtime.LockOSThread()
+	call(user, "SetProcessDPIAware")
 	load()
 	fontNormal = font(14, 600)
 	fontBold = font(32, 800)
@@ -314,13 +385,9 @@ func main() {
 	if call(user, "RegisterClassExW", ptr(&class)) == 0 {
 		return
 	}
-	var work rect
-	if call(user, "SystemParametersInfoW", 0x30, 0, ptr(&work), 0) == 0 {
-		work.right = int32(call(user, "GetSystemMetrics", 0))
-		work.bottom = int32(call(user, "GetSystemMetrics", 1))
-	}
+	pos := startPosition()
 	hwnd := call(user, "CreateWindowExW", 0x08000088, ptr(name), ptr(title), 0x80000000,
-		uintptr(work.right-width-18), uintptr(work.bottom-height-18), width, height, 0, 0, instance, 0)
+		uintptr(pos.x), uintptr(pos.y), width, height, 0, 0, instance, 0)
 	if hwnd == 0 {
 		return
 	}
