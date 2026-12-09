@@ -62,6 +62,7 @@ var endMinute = 18 * 60
 var fontBold, fontBubble uintptr
 var lastMinutes = -2
 var lastFrame characterFrame
+var animationEnabled = true
 var demoEnd time.Time
 
 func configPath(name string) string {
@@ -69,10 +70,22 @@ func configPath(name string) string {
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(dir, "AfterWorkBunny", name)
+	return filepath.Join(dir, "AfterWorkShinChan", name)
 }
+func readConfig(name string) ([]byte, error) {
+	path := configPath(name)
+	data, err := os.ReadFile(path)
+	if path != "" && os.IsNotExist(err) {
+		// Read settings saved by earlier versions on first use.
+		return os.ReadFile(filepath.Join(filepath.Dir(filepath.Dir(path)), "AfterWorkBunny", name))
+	}
+	return data, err
+}
+
 func load() {
-	data, err := os.ReadFile(configPath("time.txt"))
+	animation, _ := readConfig("animation.txt")
+	animationEnabled = strings.TrimSpace(string(animation)) != "off"
+	data, err := readConfig("time.txt")
 	if err != nil {
 		return
 	}
@@ -119,7 +132,7 @@ func visiblePosition(pos point, monitor uintptr) point {
 }
 
 func startPosition() point {
-	data, err := os.ReadFile(configPath("position.txt"))
+	data, err := readConfig("position.txt")
 	if err == nil {
 		var pos point
 		if n, err := fmt.Sscan(string(data), &pos.x, &pos.y); n == 2 && err == nil {
@@ -186,16 +199,20 @@ func font(size, weight int) uintptr {
 //go:embed assets/standing.png
 var standingPNG []byte
 
+//go:embed assets/sitting.png
+var sittingPNG []byte
+
 type spriteBitmap struct {
 	header        [40]byte // BITMAPINFOHEADER
 	pixels        []byte   // top-down 32-bit BGRX
 	width, height int
 }
 
-var standing = loadSprite()
+var standing = loadSprite(standingPNG)
+var sitting = loadSprite(sittingPNG)
 
-func loadSprite() spriteBitmap {
-	img, err := png.Decode(bytes.NewReader(standingPNG))
+func loadSprite(data []byte) spriteBitmap {
+	img, err := png.Decode(bytes.NewReader(data))
 	if err != nil {
 		panic(err)
 	}
@@ -221,12 +238,22 @@ func loadSprite() spriteBitmap {
 	return sprite
 }
 
-type characterFrame struct{ lift int32 }
+type characterFrame struct {
+	lift   int32
+	seated bool
+}
 
-func frameAt(n int, now time.Time) characterFrame {
-	if n > 0 && n <= 10 {
+func frameAt(n int, now time.Time, enabled bool) characterFrame {
+	if !enabled {
+		return characterFrame{}
+	}
+	elapsed := now.UnixMilli()
+	if n > 10 {
+		return characterFrame{seated: elapsed%15000 >= 8000}
+	}
+	if n > 0 {
 		heights := [...]int32{0, 4, 8, 12, 8, 4}
-		index := int(now.UnixMilli() % 9000 / 95)
+		index := int(elapsed % 9000 / 95)
 		if index < len(heights) {
 			return characterFrame{lift: heights[index]}
 		}
@@ -257,7 +284,11 @@ func render(dc uintptr, n int, frame characterFrame) {
 		fill = rose
 	}
 	shape(dc, 8, 6, 236, 45, 29, fill)
-	standing.draw(dc, int32((width-standing.width)/2), 75-frame.lift)
+	sprite := &standing
+	if frame.seated {
+		sprite = &sitting
+	}
+	sprite.draw(dc, int32((width-sprite.width)/2), int32(231-sprite.height)-frame.lift)
 	const dotX = 120
 	shape(dc, dotX, 55, 11, 9, 9, ink)
 	shape(dc, dotX+1, 56, 9, 7, 7, fill)
@@ -297,11 +328,15 @@ func menu(hwnd uintptr) {
 		p := wide(fmt.Sprintf("%02d시", hh))
 		call(user, "AppendMenuW", hours, 16, minutes, ptr(p))
 	}
+	animationCheck := uintptr(0)
+	if animationEnabled {
+		animationCheck = 8 // MF_CHECKED
+	}
 	for _, item := range []struct {
 		flags, id uintptr
 		s         string
 	}{
-		{16, hours, "퇴근 시간 설정"}, {0, 4, "10분 전 알림 미리보기"}, {0, 5, "퇴근 완료 미리보기"},
+		{16, hours, "퇴근 시간 설정"}, {animationCheck, 7, "애니메이션 켜기"}, {0, 4, "10분 전 알림 미리보기"}, {0, 5, "퇴근 완료 미리보기"},
 		{0, 6, "현재 시각으로 돌아가기"}, {0x800, 0, ""}, {0, 2, "종료"},
 	} {
 		p := wide(item.s)
@@ -322,10 +357,22 @@ func menu(hwnd uintptr) {
 		demoEnd = time.Now()
 	case id == 6:
 		demoEnd = time.Time{}
+	case id == 7:
+		next := !animationEnabled
+		value := "off"
+		if next {
+			value = "on"
+		}
+		if err := saveConfig("animation.txt", value); err != nil {
+			caption, body := wide("퇴근 짱구"), wide("애니메이션 설정을 저장할 수 없어요.")
+			call(user, "MessageBoxW", hwnd, ptr(body), ptr(caption), 0x30)
+		} else {
+			animationEnabled = next
+		}
 	case id >= 100 && id < 1540:
 		n := int(id) - 100
 		if err := saveConfig("time.txt", strconv.Itoa(n)); err != nil {
-			caption, body := wide("퇴근 토끼"), wide("퇴근 시간을 저장할 수 없어요.")
+			caption, body := wide("퇴근 짱구"), wide("퇴근 시간을 저장할 수 없어요.")
 			call(user, "MessageBoxW", hwnd, ptr(body), ptr(caption), 0x30)
 		}
 		endMinute = n
@@ -361,7 +408,7 @@ func wndProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 		return 0
 	case 0x0113, 0x001E:
 		now := time.Now()
-		if n := remaining(now); n != lastMinutes || frameAt(n, now) != lastFrame {
+		if n := remaining(now); n != lastMinutes || frameAt(n, now, animationEnabled) != lastFrame {
 			call(user, "InvalidateRect", hwnd, 0, 0)
 		}
 		return 0
@@ -370,7 +417,7 @@ func wndProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 		dc := call(user, "BeginPaint", hwnd, ptr(&p))
 		now := time.Now()
 		lastMinutes = remaining(now)
-		lastFrame = frameAt(lastMinutes, now)
+		lastFrame = frameAt(lastMinutes, now, animationEnabled)
 		canvas := call(gdi, "CreateCompatibleDC", dc)
 		bitmap := call(gdi, "CreateCompatibleBitmap", dc, width, height)
 		if canvas != 0 && bitmap != 0 {
@@ -400,7 +447,7 @@ func main() {
 	load()
 	fontBold = font(21, 800)
 	fontBubble = font(13, 600)
-	name, title := wide("AfterWorkBunnyWidget"), wide("퇴근 토끼")
+	name, title := wide("AfterWorkShinChanWidget"), wide("퇴근 짱구")
 	instance := call(kernel, "GetModuleHandleW", 0)
 	class := windowClass{proc: syscall.NewCallback(wndProc), instance: instance, name: name, cursor: call(user, "LoadCursorW", 0, 32512)}
 	class.size = uint32(unsafe.Sizeof(class))
